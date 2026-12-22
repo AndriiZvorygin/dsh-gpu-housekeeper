@@ -2,9 +2,19 @@
 
 This Host plugin registers the `pyash-gpu-housekeeper` LLM provider. It keeps `qwen4` as the existing Qwen4-family pool, offers explicit `glimmer` routing, and adds the capability-aware `llm` pool. The plugin sends requests to Housekeeper and converts its OpenAI-compatible chunks to DSH stream chunks; it never calls model runtimes directly.
 
+## Install
+
+Requires a running [Pyash GPU Housekeeper](https://github.com/AndriiZvorygin/pyash) (port 18886 by default) and DSH `>=0.2.0 <0.3.0`. In DSH, open **Plugins → Add plugin** and install from the repository URL:
+
+```
+https://github.com/AndriiZvorygin/dsh-gpu-housekeeper
+```
+
+Installation leaves the profile's existing default model unchanged. Existing sessions keep their recorded model route.
+
 ## Defaults
 
-- Housekeeper URL: `PYA_GPU_HOUSEKEEPER_URL`, otherwise `http://mriczo:18886`
+- Housekeeper URL: `PYA_GPU_HOUSEKEEPER_URL`, otherwise `http://localhost:18886` (set `managerUrl` in the plugin config or the environment variable to point at a remote Housekeeper)
 - Default model alias: `qwen4` (lets Housekeeper choose from the Qwen4 pool)
 - Generic model alias: `llm` (eligible managed chat models ranked by expected completion latency)
 - VRAM admission request: 10,000 MB, keeping the 12 GiB SWAC RTX 3060 eligible; each host applies its own Strata minimum
@@ -28,6 +38,28 @@ All requests use DSH's provider attribution headers. The plugin does not call St
 ## Configuration
 
 Edit the `gpu-housekeeper-llm` plugin config if the Housekeeper URL, default model, VRAM request, Qwen4 context capacity, generic `llm` context capacity, output limit, or request timeout differs. `qwen4` remains the default route; select `llm` for capability-aware routing across eligible managed chat models. The profile's default remains unchanged until you select this provider as the default in DSH model settings.
+
+```yaml
+- id: gpu-housekeeper-llm
+  name: 'dsh-gpu-housekeeper'
+  config:
+    managerUrl: http://localhost:18886
+    model: qwen4
+    models:
+      - qwen4-swac
+      - qwen4-mriczo
+      - glimmer
+    contextWindow: 262144
+    llmContextWindow: 262144
+    glimmerContextWindow: 524288
+```
+
+`models` lists additional routable aliases (`qwen4-<host>` pins placement to that host; `glimmer` routes to the glimmer runtime). To let subagents use the Housekeeper route, also allow it under `subagent-model-selection-settings`:
+
+```yaml
+      - provider: pyash-gpu-housekeeper
+        model: qwen4
+```
 
 ## Local setup and tests
 

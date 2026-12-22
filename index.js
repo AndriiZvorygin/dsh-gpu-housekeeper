@@ -5,7 +5,7 @@ import { buildOpenAiPayload, defaultGenerationTokens, HousekeeperError, streamAn
 const PROVIDER = "pyash-gpu-housekeeper";
 const DEFAULT_MODEL = "qwen4";
 const LLM_POOL_MODEL = "llm";
-const DEFAULT_MANAGER_URL = process.env.PYA_GPU_HOUSEKEEPER_URL || "http://mriczo:18886";
+const DEFAULT_MANAGER_URL = process.env.PYA_GPU_HOUSEKEEPER_URL || "http://localhost:18886";
 
 export const inject = ["llm", "attachments"];
 

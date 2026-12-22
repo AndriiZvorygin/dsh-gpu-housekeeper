@@ -1,7 +1,6 @@
 {
-  "name": "@local/dsh-gpu-housekeeper",
+  "name": "dsh-gpu-housekeeper",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
   "description": "Routes DSH model calls through Pyash GPU Housekeeper.",
   "exports": {
@@ -28,5 +27,13 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
-  }
+  },
+  "engines": {
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:AndriiZvorygin/dsh-gpu-housekeeper.git"
+  },
+  "homepage": "https://github.com/AndriiZvorygin/dsh-gpu-housekeeper"
 }
