@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pyash GPU Housekeeper",
+    "description": "Adds selectable Housekeeper-backed `qwen4`, `glimmer`, and capability-aware `llm` model routes. The generic pool filters managed chat models by text, tool, image, and context requirements, then ranks eligible candidates by expected latency."
+  }
+}

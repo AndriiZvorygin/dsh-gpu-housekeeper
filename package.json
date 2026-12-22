@@ -1,0 +1,32 @@
+{
+  "name": "@local/dsh-gpu-housekeeper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Routes DSH model calls through Pyash GPU Housekeeper.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "housekeeper-client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg",
+    "tests/*.test.mjs"
+  ],
+  "dependencies": {
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "~3.19.0",
+    "@deepseek-ai/dsh-error": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "~4.1.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
