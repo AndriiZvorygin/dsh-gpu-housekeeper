@@ -1,10 +1,26 @@
 # Pyash GPU Housekeeper for DSH
 
-This Host plugin registers the `pyash-gpu-housekeeper` LLM provider. It keeps `qwen4` as the existing Qwen4-family pool, offers explicit `glimmer` routing, and adds the capability-aware `llm` pool. The plugin sends requests to Housekeeper and converts its OpenAI-compatible chunks to DSH stream chunks; it never calls model runtimes directly.
+## What this plugin does
+
+This Host plugin registers the `pyash-gpu-housekeeper` LLM provider, so DSH agents can send model requests through [GPU Housekeeper](https://github.com/AndriiZvorygin/gpu-housekeeper) instead of calling model runtimes directly.
+
+Housekeeper is a host-side GPU resource manager: it records GPU duties, checks real device capacity, queues competing work, manages model residency, and routes jobs across machines. This plugin is the DSH-facing adapter: it routes requests to Housekeeper's OpenAI-compatible backend and converts the returned chunks into DSH stream chunks.
+
+Three model routes are available:
+
+- `qwen4` — the existing Qwen4-family pool; Housekeeper picks from the pool
+- `glimmer` — routes to the glimmer runtime
+- `llm` — capability-aware pool: eligible managed chat models are filtered by text/tool/image and context requirements, then ranked by expected completion latency
+
+## Why you need it
+
+- Your agents talk to models through the GPU Housekeeper queue/routing on the same hardware; no cloud account, no Kubernetes, no model runtime changes
+- Usage from those routed jobs is now recorded (the `include_usage` fix is in `main`), so ccusage/DSH Stats see token counts
+- Existing DSH model routes are left untouched; this is an opt-in provider
 
 ## Install
 
-Requires a running [Pyash GPU Housekeeper](https://github.com/AndriiZvorygin/pyash) (port 18886 by default) and DSH `>=0.2.0 <0.3.0`. In DSH, open **Plugins → Add plugin** and install from the repository URL:
+Requires a running [GPU Housekeeper](https://github.com/AndriiZvorygin/gpu-housekeeper) (port 18886 by default) and DSH `>=0.2.0 <0.3.0`. In DSH, open **Plugins → Add plugin** and install from the repository URL:
 
 ```
 https://github.com/AndriiZvorygin/dsh-gpu-housekeeper

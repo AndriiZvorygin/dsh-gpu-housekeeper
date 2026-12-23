@@ -35,5 +35,6 @@
     "type": "git",
     "url": "git@github.com:AndriiZvorygin/dsh-gpu-housekeeper.git"
   },
-  "homepage": "https://github.com/AndriiZvorygin/dsh-gpu-housekeeper"
+  "homepage": "https://github.com/AndriiZvorygin/dsh-gpu-housekeeper",
+  "license": "Apache-2.0"
 }
