@@ -489,3 +489,142 @@ test("submits llm pool requirements for tools, images, and context", async () =>
     fetchImpl
   })) {}
 });
+
+function captureSubmitPayload(model, payload, remoteJobId) {
+  let captured;
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      captured = JSON.parse(init.body).jobSpec.payload;
+      return Response.json({ accepted: true, remoteJobId });
+    }
+    return Response.json({ status: "success", chunks: [], result: { choices: [{ finish_reason: "stop", message: { content: "ok" } }] } });
+  };
+  return { fetchImpl, getCaptured: () => captured };
+}
+
+async function runStreamAndWait(model, payload, fetchImpl) {
+  const received = [];
+  for await (const chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model,
+    payload,
+    vramRequiredMb: 10000,
+    timeoutMs: 60000,
+    fetchImpl
+  })) received.push(chunk);
+  return received;
+}
+
+test("requests stream_options.include_usage on every streaming submit", async () => {
+  const cases = [
+    { model: "qwen4", payload: { model: "qwen4", messages: [] } },
+    { model: "glimmer", payload: { model: "glimmer", messages: [] } },
+    { model: "qwen4", payload: { model: "qwen4", messages: [], stream_options: { include_usage: false, sentinel: 42 } } }
+  ];
+  for (const { model, payload } of cases) {
+    const { fetchImpl, getCaptured } = captureSubmitPayload(model, payload, "job-usage");
+    await runStreamAndWait(model, payload, fetchImpl);
+    const sent = getCaptured();
+    assert.equal(sent.stream, true, `${model}: stream must stay true`);
+    assert.equal(sent.stream_options?.include_usage, true, `${model}: include_usage must be true`);
+    if (payload.stream_options) {
+      assert.equal(sent.stream_options.sentinel, 42, `${model}: existing stream_options must be preserved`);
+    }
+  }
+});
+
+test("does not mutate the caller payload when adding stream_options", async () => {
+  const payload = { model: "qwen4", messages: [] };
+  const { fetchImpl } = captureSubmitPayload("qwen4", payload, "job-usage");
+  await runStreamAndWait("qwen4", payload, fetchImpl);
+  assert.deepEqual(payload, { model: "qwen4", messages: [] });
+  assert.equal(payload.stream_options, undefined);
+});
+
+test("emits exactly one usage event from the final result and preserves text", async () => {
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      assert.equal(JSON.parse(init.body).jobSpec.payload.stream_options.include_usage, true);
+      return Response.json({ accepted: true, remoteJobId: "job-usage-final" });
+    }
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: {
+        choices: [{ finish_reason: "stop", message: { content: "hello" } }],
+        usage: { prompt_tokens: 154, completion_tokens: 209, total_tokens: 363 }
+      }
+    });
+  };
+  const received = await runStreamAndWait("glimmer", { model: "glimmer", messages: [] }, fetchImpl);
+  const usage = received.filter((chunk) => chunk.type === "usage");
+  assert.equal(usage.length, 1);
+  assert.deepEqual(usage[0], { type: "usage", usage: { inputTokens: 154, outputTokens: 209, totalTokens: 363 } });
+  assert.equal(received.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text).join(""), "hello");
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
+});
+
+test("emits usage from a trailing stream chunk when the result has none", async () => {
+  let waitCount = 0;
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      assert.equal(JSON.parse(init.body).jobSpec.payload.stream_options.include_usage, true);
+      return Response.json({ accepted: true, remoteJobId: "job-usage-chunk" });
+    }
+    waitCount += 1;
+    if (waitCount === 1) {
+      return Response.json({ status: "running", chunks: [
+        { choices: [{ index: 0, delta: { content: "hi" }, finish_reason: null }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }
+      ] });
+    }
+    return Response.json({ status: "success", chunks: [], result: { choices: [{ finish_reason: "stop", message: { content: "hi" } }] } });
+  };
+  const received = await runStreamAndWait("qwen4", { model: "qwen4", messages: [] }, fetchImpl);
+  const usage = received.filter((chunk) => chunk.type === "usage");
+  assert.equal(usage.length, 1);
+  assert.deepEqual(usage[0], { type: "usage", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } });
+});
+
+test("prefers the canonical result usage over streamed usage without double counting", async () => {
+  let waitCount = 0;
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      assert.equal(JSON.parse(init.body).jobSpec.payload.stream_options.include_usage, true);
+      return Response.json({ accepted: true, remoteJobId: "job-usage-both" });
+    }
+    waitCount += 1;
+    if (waitCount === 1) {
+      return Response.json({ status: "running", chunks: [
+        { choices: [{ index: 0, delta: { content: "hi" }, finish_reason: null }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }
+      ] });
+    }
+    return Response.json({ status: "success", chunks: [], result: {
+      choices: [{ finish_reason: "stop", message: { content: "hi" } }],
+      usage: { prompt_tokens: 154, completion_tokens: 209, total_tokens: 363 }
+    } });
+  };
+  const received = await runStreamAndWait("qwen4", { model: "qwen4", messages: [] }, fetchImpl);
+  const usage = received.filter((chunk) => chunk.type === "usage");
+  assert.equal(usage.length, 1);
+  assert.deepEqual(usage[0], { type: "usage", usage: { inputTokens: 154, outputTokens: 209, totalTokens: 363 } });
+});
+
+test("fabricates no usage when neither stream nor result carries it", async () => {
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      assert.equal(JSON.parse(init.body).jobSpec.payload.stream_options.include_usage, true);
+      return Response.json({ accepted: true, remoteJobId: "job-usage-none" });
+    }
+    return Response.json({ status: "success", chunks: [], result: { choices: [{ finish_reason: "stop", message: { content: "hi" } }] } });
+  };
+  const received = await runStreamAndWait("qwen4", { model: "qwen4", messages: [] }, fetchImpl);
+  assert.equal(received.filter((chunk) => chunk.type === "usage").length, 0);
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
+});

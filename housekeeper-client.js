@@ -515,7 +515,16 @@ export async function* streamAndWait({
       ...(sessionId ? { sessionAffinityKey: String(sessionId) } : {}),
       jobSpec: {
         kind: jobEnvelopeForModel(model).jobKind,
-        payload: { ...payload, stream: true },
+        payload: {
+          ...payload,
+          stream: true,
+          // Ask the OpenAI-compatible backend to emit token usage on the final
+          // stream/result chunk. Without this the Housekeeper job result carries
+          // no `usage`, so DSH records `data.usage = null` and ccusage skips the
+          // row. The facade endpoint already forces this; the /submit job path
+          // only honours it when the payload carries it.
+          stream_options: { ...(payload?.stream_options ?? {}), include_usage: true }
+        },
         ...(String(model ?? "").trim().toLowerCase() === "llm"
           ? { poolRequirements: llmPoolRequirements(payload, contextWindow) }
           : {}),
