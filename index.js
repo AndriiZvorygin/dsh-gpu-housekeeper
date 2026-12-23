@@ -142,6 +142,10 @@ class GpuHousekeeperAdapter extends LlmAdapter {
     if (options.provider !== PROVIDER || !routableModels(this.config).includes(options.model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${options.provider}/${options.model}`, "UNKNOWN_MODEL");
     }
+    const glimmer = options.model === GLIMMER_MODEL;
+    if (glimmer && options.purpose === "timeline-report") {
+      throw new LlmError("Timeline reports disabled on Glimmer to preserve interactive capacity", "INVALID_REQUEST");
+    }
     const headers = {
       "content-type": "application/json",
       ...attributionHeaders()
@@ -159,6 +163,7 @@ class GpuHousekeeperAdapter extends LlmAdapter {
         payload,
         contextWindow,
         sessionId: options.sessionId,
+        priority: glimmer && options.purpose === undefined ? 100 : undefined,
         vramRequiredMb: this.config.vramRequiredMb,
         timeoutMs: this.config.requestTimeoutMs,
         headers,

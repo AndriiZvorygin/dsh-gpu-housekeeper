@@ -492,6 +492,7 @@ export async function* streamAndWait({
   payload,
   contextWindow = 0,
   sessionId,
+  priority,
   vramRequiredMb,
   timeoutMs = 3600000,
   headers,
@@ -510,6 +511,7 @@ export async function* streamAndWait({
       handleId,
       runtimeName: jobEnvelopeForModel(model).runtimeName,
       profileName: model,
+      ...(priority === undefined ? {} : { priority }),
       ...(sessionId ? { sessionAffinityKey: String(sessionId) } : {}),
       jobSpec: {
         kind: jobEnvelopeForModel(model).jobKind,

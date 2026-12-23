@@ -2,6 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { apply, Config, routableModels } from "../index.js";
 
+test("Glimmer skips timeline GPU requests and prioritizes only interactive turns", async (t) => {
+  let adapter;
+  apply({ get: () => ({}), effect: fn => fn(), llm: {
+    registerAdapter: (_, value) => { adapter = value; }
+  } }, Config({ models: ["glimmer"] }));
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    return Response.json({ accepted: false, error: "test stop" });
+  });
+  const call = (model, purpose) => adapter.stream({ provider: "pyash-gpu-housekeeper", model, purpose,
+    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }).next();
+  await assert.rejects(call("glimmer", "timeline-report"), /Timeline reports disabled/);
+  assert.equal(requests.length, 0);
+  await assert.rejects(call("glimmer"), /test stop/);
+  await assert.rejects(call("glimmer", "auxiliary"), /test stop/);
+  await assert.rejects(call("qwen4", "timeline-report"), /test stop/);
+  assert.deepEqual(requests.map(r => r.priority ?? 0), [100, 0, 0]);
+});
+
 test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission default", async () => {
   let registration;
   let cleanup;
