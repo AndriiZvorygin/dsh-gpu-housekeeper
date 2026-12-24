@@ -1,4 +1,8 @@
 import Schema from "@deepseek-ai/schemastery";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { attributionHeaders, LlmAdapter, LlmError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
 import { buildOpenAiPayload, defaultGenerationTokens, HousekeeperError, streamAndWait } from "./housekeeper-client.js";
 
@@ -217,7 +221,51 @@ class GpuHousekeeperAdapter extends LlmAdapter {
   }
 }
 
+export function providerTracker(publish) {
+  const active = new Map();
+  return async function* (options, next) {
+    if (!["openai", "openai-codex", "commandcode"].includes(options.provider)) {
+      yield* next();
+      return;
+    }
+    const id = randomUUID().slice(0, 8);
+    active.set(id, { id, provider: options.provider, model: options.model,
+      effort: options.reasoningEffort, status: "running", started: Date.now() });
+    publish([...active.values()]);
+    try {
+      yield* next();
+    } finally {
+      active.delete(id);
+      publish([...active.values()]);
+    }
+  };
+}
+
+function observeProviders(ctx) {
+  const dir = join(homedir(), ".cache", "pyash-housekeeper");
+  const file = join(dir, `streams-${process.pid}.json`);
+  let writes = Promise.resolve();
+  let disposed = false;
+  // Serialize snapshots without delaying inference or exposing request bodies.
+  const publish = (jobs) => {
+    if (disposed) return;
+    writes = writes.then(async () => {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const temp = `${file}.${randomUUID()}`;
+      await writeFile(temp, JSON.stringify(jobs), { mode: 0o600, flag: "wx" });
+      await rename(temp, file);
+    }).catch(() => {});
+  };
+  publish([]);
+  ctx.on("dispose", () => {
+    disposed = true;
+    return writes.then(() => unlink(file)).catch(() => {});
+  });
+  ctx.on("llm/stream", providerTracker(publish));
+}
+
 export function apply(ctx, config) {
+  if (ctx.on) observeProviders(ctx);
   const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"), ctx.llm);
   ctx.effect(() => ctx.llm.registerAdapter([PROVIDER], adapter));
 }
