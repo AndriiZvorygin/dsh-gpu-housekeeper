@@ -199,6 +199,45 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
   assert.equal(larger.defaultMaxTokens, 32768);
 });
 
+test("llm defaults to low and offloads high/xhigh to the subscription model", async () => {
+  const delegated = [];
+  const ctx = {
+    get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
+    llm: {
+      registerAdapter: (_providers, a) => { adapter = a; return () => {}; },
+      async *stream(options) { delegated.push(options); yield { type: "token", text: "luna" }; }
+    },
+    effect: (effect) => effect()
+  };
+  let adapter;
+  apply(ctx, Config({ managerUrl: "http://housekeeper.test" }));
+  const resolved = await adapter.resolveModel("pyash-gpu-housekeeper", "llm");
+  assert.equal(resolved.reasoning.defaultEffort, "low");
+  const call = async (reasoningEffort) => {
+    const chunks = [];
+    for await (const chunk of adapter.stream({
+      provider: "pyash-gpu-housekeeper", model: "llm", reasoningEffort,
+      messages: [{ role: "user", content: "hello" }]
+    })) chunks.push(chunk);
+    return chunks;
+  };
+  assert.deepEqual(await call("high"), [{ type: "token", text: "luna" }]);
+  assert.deepEqual(await call("xhigh"), [{ type: "token", text: "luna" }]);
+  assert.deepEqual(delegated.map((o) => [o.provider, o.model]), [
+    ["openai-codex", "gpt-6-luna"], ["openai-codex", "gpt-6-luna"]
+  ]);
+  // Low effort and undecorated calls stay local: they hit fetch, not Luna.
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ accepted: false, error: "test stop" });
+  try {
+    await assert.rejects(call("low"), /test stop/);
+    await assert.rejects(call(undefined), /test stop/);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+  assert.equal(delegated.length, 2);
+});
+
 test("submits the configured generic pool context requirement", async () => {
   const previousFetch = globalThis.fetch;
   let submitted;

@@ -25,7 +25,13 @@ export const Config = Schema.object({
   // Optional override for the completion allowance reserved by DSH.
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
-  requestTimeoutMs: Schema.number().default(3600000)
+  requestTimeoutMs: Schema.number().default(3600000),
+  // The generic `llm` pool offloads high/xhigh reasoning to a stronger
+  // subscription model instead of queueing on local GPUs. Set
+  // highEffortOffload to false to keep every `llm` call local.
+  highEffortOffload: Schema.boolean().default(true),
+  highEffortOffloadProvider: Schema.string().default("openai-codex"),
+  highEffortOffloadModel: Schema.string().default("gpt-6-luna")
 });
 
 // Names the Housekeeper accepts as placement requests. `qwen4` preserves its
@@ -71,10 +77,11 @@ function describeModel(id) {
 }
 
 class GpuHousekeeperAdapter extends LlmAdapter {
-  constructor(config, attachments) {
+  constructor(config, attachments, llm) {
     super();
     this.config = config;
     this.attachments = attachments;
+    this.llm = llm;
   }
 
   providerInfo(provider) {
@@ -134,13 +141,33 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       inputModalities: ["text", "image"],
       context: { contextWindow },
       defaultMaxTokens: this.config.maxTokens ?? defaultGenerationTokens(contextWindow),
-      reasoning: { efforts, defaultEffort: "xhigh" }
+      // `llm` defaults to low so undecorated pool calls stay on local GPUs;
+      // explicit high/xhigh requests offload via stream(). Other models
+      // keep the xhigh default.
+      reasoning: { efforts, defaultEffort: model === LLM_POOL_MODEL ? "low" : "xhigh" }
     };
   }
 
   async *stream(options) {
     if (options.provider !== PROVIDER || !routableModels(this.config).includes(options.model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${options.provider}/${options.model}`, "UNKNOWN_MODEL");
+    }
+    // High/xhigh `llm` requests offload to the configured subscription
+    // model; low/medium stay on the local GPU pool. Only an explicit
+    // high/xhigh request qualifies, so the pool's low default keeps
+    // undecorated calls local.
+    if (
+      this.config.highEffortOffload
+      && options.model === LLM_POOL_MODEL
+      && (options.reasoningEffort === "high" || options.reasoningEffort === "xhigh")
+      && typeof this.llm?.stream === "function"
+    ) {
+      yield* this.llm.stream({
+        ...options,
+        provider: this.config.highEffortOffloadProvider,
+        model: this.config.highEffortOffloadModel
+      });
+      return;
     }
     const glimmer = options.model === GLIMMER_MODEL;
     if (glimmer && options.purpose === "timeline-report") {
@@ -197,6 +224,6 @@ class GpuHousekeeperAdapter extends LlmAdapter {
 }
 
 export function apply(ctx, config) {
-  const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"));
+  const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"), ctx.llm);
   ctx.effect(() => ctx.llm.registerAdapter([PROVIDER], adapter));
 }
