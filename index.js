@@ -139,7 +139,8 @@ class GpuHousekeeperAdapter extends LlmAdapter {
       context: { contextWindow },
       defaultMaxTokens: this.config.maxTokens ?? defaultGenerationTokens(contextWindow),
       // `llm` defaults to low so undecorated pool calls stay on local GPUs;
-      // explicit high/xhigh requests offload via stream(). Other models
+      // explicit high/xhigh requests also go through Housekeeper, which
+      // promotes `high` to `xhigh` for Qwen4 and Glimmer. Other models
       // keep the xhigh default.
       reasoning: { efforts, defaultEffort: model === LLM_POOL_MODEL ? "low" : "xhigh" }
     };
