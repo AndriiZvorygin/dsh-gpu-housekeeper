@@ -31,7 +31,18 @@ export const Config = Schema.object({
   // highEffortOffload to false to keep every `llm` call local.
   highEffortOffload: Schema.boolean().default(true),
   highEffortOffloadProvider: Schema.string().default("openai-codex"),
-  highEffortOffloadModel: Schema.string().default("gpt-6-luna")
+  highEffortOffloadModel: Schema.string().default("gpt-6-luna"),
+  // The `llm` pool stays local while the entry Housekeeper queue is idle.
+  // When busy, low-effort work offloads to the free CommandCode tier
+  // (fallback chain, then the subscription model at low effort).
+  lowOffload: Schema.boolean().default(true),
+  lowOffloadProvider: Schema.string().default("commandcode"),
+  lowOffloadModels: Schema.array(Schema.string()).default([
+    "reflection/beam-contributor:free",
+    "recursive/flint-v1.1:free",
+    "stealth/crux-alpha:free"
+  ]),
+  idleProbeTimeoutMs: Schema.number().default(2000)
 });
 
 // Names the Housekeeper accepts as placement requests. `qwen4` preserves its
@@ -82,6 +93,48 @@ class GpuHousekeeperAdapter extends LlmAdapter {
     this.config = config;
     this.attachments = attachments;
     this.llm = llm;
+  }
+
+  /** True only when the entry Housekeeper reports an idle queue. */
+  async queueIsIdle() {
+    try {
+      const response = await fetch(`${this.config.managerUrl.replace(/\/$/, "")}/queue`, {
+        signal: AbortSignal.timeout(this.config.idleProbeTimeoutMs ?? 2000)
+      });
+      if (!response.ok) return true;
+      const queue = await response.json();
+      return queue.localQueuedCount === 0 && queue.localRunningCount === 0
+        && queue.acceptingJobs !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Low-effort offload: free CommandCode chain, then the subscription model at low. */
+  async *streamLowOffload(options) {
+    for (const model of this.config.lowOffloadModels ?? []) {
+      let yielded = false;
+      try {
+        for await (const chunk of this.llm.stream({
+          ...options,
+          provider: this.config.lowOffloadProvider,
+          model
+        })) {
+          yielded = true;
+          yield chunk;
+        }
+        return;
+      } catch (error) {
+        if (yielded) throw error;
+        // Retry the next free model before giving up on the tier.
+      }
+    }
+    yield* this.llm.stream({
+      ...options,
+      provider: this.config.highEffortOffloadProvider,
+      model: this.config.highEffortOffloadModel,
+      reasoningEffort: "low"
+    });
   }
 
   providerInfo(provider) {
@@ -152,22 +205,27 @@ class GpuHousekeeperAdapter extends LlmAdapter {
     if (options.provider !== PROVIDER || !routableModels(this.config).includes(options.model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${options.provider}/${options.model}`, "UNKNOWN_MODEL");
     }
-    // High/xhigh `llm` requests offload to the configured subscription
-    // model; low/medium stay on the local GPU pool. Only an explicit
-    // high/xhigh request qualifies, so the pool's low default keeps
-    // undecorated calls local.
-    if (
-      this.config.highEffortOffload
-      && options.model === LLM_POOL_MODEL
-      && (options.reasoningEffort === "high" || options.reasoningEffort === "xhigh")
-      && typeof this.llm?.stream === "function"
-    ) {
-      yield* this.llm.stream({
-        ...options,
-        provider: this.config.highEffortOffloadProvider,
-        model: this.config.highEffortOffloadModel
-      });
-      return;
+    // The `llm` pool stays local while the entry queue is idle. When busy,
+    // high/xhigh offloads to the subscription model and low offloads to
+    // the free CommandCode tier. An explicit effort only: the pool's low
+    // default keeps undecorated calls on the local-first path.
+    if (options.model === LLM_POOL_MODEL && typeof this.llm?.stream === "function"
+        && (this.config.highEffortOffload || this.config.lowOffload)
+        && !(await this.queueIsIdle())) {
+      if (this.config.highEffortOffload
+          && (options.reasoningEffort === "high" || options.reasoningEffort === "xhigh")) {
+        yield* this.llm.stream({
+          ...options,
+          provider: this.config.highEffortOffloadProvider,
+          model: this.config.highEffortOffloadModel
+        });
+        return;
+      }
+      if (this.config.lowOffload
+          && (options.reasoningEffort === "low" || options.reasoningEffort === undefined)) {
+        yield* this.streamLowOffload(options);
+        return;
+      }
     }
     const glimmer = options.model === GLIMMER_MODEL;
     if (glimmer && options.purpose === "timeline-report") {

@@ -199,13 +199,13 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
   assert.equal(larger.defaultMaxTokens, 32768);
 });
 
-test("llm defaults to low and offloads high/xhigh to the subscription model", async () => {
+test("llm defaults to low; busy queue offloads high/xhigh to Luna and low to CommandCode", async () => {
   const delegated = [];
   const ctx = {
     get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
     llm: {
       registerAdapter: (_providers, a) => { adapter = a; return () => {}; },
-      async *stream(options) { delegated.push(options); yield { type: "token", text: "luna" }; }
+      async *stream(options) { delegated.push(options); yield { type: "token", text: "offloaded" }; }
     },
     effect: (effect) => effect()
   };
@@ -221,21 +221,38 @@ test("llm defaults to low and offloads high/xhigh to the subscription model", as
     })) chunks.push(chunk);
     return chunks;
   };
-  assert.deepEqual(await call("high"), [{ type: "token", text: "luna" }]);
-  assert.deepEqual(await call("xhigh"), [{ type: "token", text: "luna" }]);
-  assert.deepEqual(delegated.map((o) => [o.provider, o.model]), [
-    ["openai-codex", "gpt-6-luna"], ["openai-codex", "gpt-6-luna"]
-  ]);
-  // Low effort and undecorated calls stay local: they hit fetch, not Luna.
   const previousFetch = globalThis.fetch;
-  globalThis.fetch = async () => Response.json({ accepted: false, error: "test stop" });
+  // Busy entry queue: high/xhigh -> Luna, low/undecorated -> CommandCode free tier.
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/queue")) {
+      return Response.json({ localQueuedCount: 1, localRunningCount: 2, acceptingJobs: true });
+    }
+    return Response.json({ accepted: false, error: "test stop" });
+  };
   try {
+    assert.deepEqual(await call("high"), [{ type: "token", text: "offloaded" }]);
+    assert.deepEqual(await call("xhigh"), [{ type: "token", text: "offloaded" }]);
+    assert.deepEqual(await call("low"), [{ type: "token", text: "offloaded" }]);
+    assert.deepEqual(await call(undefined), [{ type: "token", text: "offloaded" }]);
+    assert.deepEqual(delegated.map((o) => [o.provider, o.model]), [
+      ["openai-codex", "gpt-6-luna"],
+      ["openai-codex", "gpt-6-luna"],
+      ["commandcode", "reflection/beam-contributor:free"],
+      ["commandcode", "reflection/beam-contributor:free"]
+    ]);
+    // Idle queue: everything stays local and hits the Housekeeper submit path.
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/queue")) {
+        return Response.json({ localQueuedCount: 0, localRunningCount: 0, acceptingJobs: true });
+      }
+      return Response.json({ accepted: false, error: "test stop" });
+    };
+    await assert.rejects(call("high"), /test stop/);
     await assert.rejects(call("low"), /test stop/);
-    await assert.rejects(call(undefined), /test stop/);
+    assert.equal(delegated.length, 4);
   } finally {
     globalThis.fetch = previousFetch;
   }
-  assert.equal(delegated.length, 2);
 });
 
 test("submits the configured generic pool context requirement", async () => {
