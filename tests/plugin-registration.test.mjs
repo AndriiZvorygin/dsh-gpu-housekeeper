@@ -199,7 +199,7 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
   assert.equal(larger.defaultMaxTokens, 32768);
 });
 
-test("llm defaults to low; busy queue offloads high/xhigh to Luna and low to CommandCode", async () => {
+test("llm defaults to low through Housekeeper and preserves high/xhigh on Luna", async () => {
   const delegated = [];
   const ctx = {
     get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
@@ -222,34 +222,22 @@ test("llm defaults to low; busy queue offloads high/xhigh to Luna and low to Com
     return chunks;
   };
   const previousFetch = globalThis.fetch;
-  // Busy entry queue: high/xhigh -> Luna, low/undecorated -> CommandCode free tier.
+  const requests = [];
   globalThis.fetch = async (url) => {
-    if (String(url).endsWith("/queue")) {
-      return Response.json({ localQueuedCount: 1, localRunningCount: 2, acceptingJobs: true });
-    }
+    requests.push(new URL(url).pathname);
     return Response.json({ accepted: false, error: "test stop" });
   };
   try {
     assert.deepEqual(await call("high"), [{ type: "token", text: "offloaded" }]);
     assert.deepEqual(await call("xhigh"), [{ type: "token", text: "offloaded" }]);
-    assert.deepEqual(await call("low"), [{ type: "token", text: "offloaded" }]);
-    assert.deepEqual(await call(undefined), [{ type: "token", text: "offloaded" }]);
-    assert.deepEqual(delegated.map((o) => [o.provider, o.model]), [
-      ["openai-codex", "gpt-6-luna"],
-      ["openai-codex", "gpt-6-luna"],
-      ["commandcode", "reflection/beam-contributor:free"],
-      ["commandcode", "reflection/beam-contributor:free"]
-    ]);
-    // Idle queue: everything stays local and hits the Housekeeper submit path.
-    globalThis.fetch = async (url) => {
-      if (String(url).endsWith("/queue")) {
-        return Response.json({ localQueuedCount: 0, localRunningCount: 0, acceptingJobs: true });
-      }
-      return Response.json({ accepted: false, error: "test stop" });
-    };
-    await assert.rejects(call("high"), /test stop/);
+    assert.deepEqual(requests, []);
     await assert.rejects(call("low"), /test stop/);
-    assert.equal(delegated.length, 4);
+    await assert.rejects(call(undefined), /test stop/);
+    assert.deepEqual(requests, ["/submit", "/submit"]);
+    assert.deepEqual(delegated.map((o) => [o.provider, o.model, o.reasoningEffort]), [
+      ["openai-codex", "gpt-6-luna", "high"],
+      ["openai-codex", "gpt-6-luna", "xhigh"]
+    ]);
   } finally {
     globalThis.fetch = previousFetch;
   }
