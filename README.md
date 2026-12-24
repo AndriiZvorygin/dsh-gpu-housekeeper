@@ -10,7 +10,7 @@ Three model routes are available:
 
 - `qwen4` — the existing Qwen4-family pool; Housekeeper picks from the pool
 - `glimmer` — routes to the glimmer runtime
-- `llm` — capability-aware pool: eligible managed chat models are filtered by text/tool/image and context requirements, then ranked by expected completion latency
+- `llm` — capability-aware pool: eligible managed chat models are filtered by text/tool/image and context requirements; the highest-priority idle host wins, otherwise the least-loaded eligible route is selected
 
 ## Why you need it
 
