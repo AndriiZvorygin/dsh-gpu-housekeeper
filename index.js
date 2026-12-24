@@ -30,12 +30,6 @@ export const Config = Schema.object({
   maxTokens: Schema.number(),
   vramRequiredMb: Schema.number().default(10000),
   requestTimeoutMs: Schema.number().default(3600000),
-  // The generic `llm` pool offloads high/xhigh reasoning to a stronger
-  // subscription model instead of queueing on local GPUs. Set
-  // highEffortOffload to false to keep every `llm` call local.
-  highEffortOffload: Schema.boolean().default(true),
-  highEffortOffloadProvider: Schema.string().default("openai-codex"),
-  highEffortOffloadModel: Schema.string().default("gpt-6-luna")
 });
 
 // Names the Housekeeper accepts as placement requests. `qwen4` preserves its
@@ -81,11 +75,10 @@ function describeModel(id) {
 }
 
 class GpuHousekeeperAdapter extends LlmAdapter {
-  constructor(config, attachments, llm) {
+  constructor(config, attachments) {
     super();
     this.config = config;
     this.attachments = attachments;
-    this.llm = llm;
   }
 
   providerInfo(provider) {
@@ -155,17 +148,6 @@ class GpuHousekeeperAdapter extends LlmAdapter {
   async *stream(options) {
     if (options.provider !== PROVIDER || !routableModels(this.config).includes(options.model)) {
       throw new LlmError(`Unsupported Housekeeper model route: ${options.provider}/${options.model}`, "UNKNOWN_MODEL");
-    }
-    // Only Housekeeper sees fleet capacity and selects CommandCode effort.
-    if (this.config.highEffortOffload && options.model === LLM_POOL_MODEL
-        && (options.reasoningEffort === "high" || options.reasoningEffort === "xhigh")
-        && typeof this.llm?.stream === "function") {
-      yield* this.llm.stream({
-        ...options,
-        provider: this.config.highEffortOffloadProvider,
-        model: this.config.highEffortOffloadModel
-      });
-      return;
     }
     const glimmer = options.model === GLIMMER_MODEL;
     if (glimmer && options.purpose === "timeline-report") {
@@ -266,6 +248,6 @@ function observeProviders(ctx) {
 
 export function apply(ctx, config) {
   if (ctx.on) observeProviders(ctx);
-  const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"), ctx.llm);
+  const adapter = new GpuHousekeeperAdapter(config, ctx.get("attachments"));
   ctx.effect(() => ctx.llm.registerAdapter([PROVIDER], adapter));
 }

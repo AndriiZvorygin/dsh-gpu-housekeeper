@@ -199,7 +199,7 @@ test("resolves llm as a capability-filtered generic chat pool", async () => {
   assert.equal(larger.defaultMaxTokens, 32768);
 });
 
-test("llm defaults to low through Housekeeper and preserves high/xhigh on Luna", async () => {
+test("all llm effort levels go through Housekeeper first", async () => {
   const delegated = [];
   const ctx = {
     get: () => ({ readImageRequest: async () => { throw new Error("unused"); } }),
@@ -228,16 +228,12 @@ test("llm defaults to low through Housekeeper and preserves high/xhigh on Luna",
     return Response.json({ accepted: false, error: "test stop" });
   };
   try {
-    assert.deepEqual(await call("high"), [{ type: "token", text: "offloaded" }]);
-    assert.deepEqual(await call("xhigh"), [{ type: "token", text: "offloaded" }]);
-    assert.deepEqual(requests, []);
+    await assert.rejects(call("high"), /test stop/);
+    await assert.rejects(call("xhigh"), /test stop/);
     await assert.rejects(call("low"), /test stop/);
     await assert.rejects(call(undefined), /test stop/);
-    assert.deepEqual(requests, ["/submit", "/submit"]);
-    assert.deepEqual(delegated.map((o) => [o.provider, o.model, o.reasoningEffort]), [
-      ["openai-codex", "gpt-6-luna", "high"],
-      ["openai-codex", "gpt-6-luna", "xhigh"]
-    ]);
+    assert.deepEqual(requests, ["/submit", "/submit", "/submit", "/submit"]);
+    assert.deepEqual(delegated, []);
   } finally {
     globalThis.fetch = previousFetch;
   }
