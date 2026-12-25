@@ -76,7 +76,18 @@ async function prepareRequestImages(messages, attachments, signal) {
     if (!attachment || typeof attachment !== "object") {
       throw new HousekeeperError("Image attachment metadata is missing from the DSH request", { code: "INVALID_REQUEST" });
     }
-    versions.set(attachment.attachmentId, await attachments.readImageRequest(attachment, imageTarget(attachment), signal));
+    const version = await attachments.readImageRequest(attachment, imageTarget(attachment), signal);
+    if (version?.mediaType === "image/webp") {
+      // The attachment service re-encodes alpha images to WebP, but
+      // llama.cpp's vision loader (stb_image) cannot decode it and answers
+      // with a cryptic "Failed to load image or audio file" 400. Fail fast
+      // with an actionable message instead of dispatching a doomed request.
+      throw new HousekeeperError(
+        "This image was encoded as WebP, which local vision models cannot decode. Reattach it as PNG or JPEG.",
+        { code: "UNSUPPORTED_CONTENT" }
+      );
+    }
+    versions.set(attachment.attachmentId, version);
   }));
   return { versions, omittedBlocks, omittedCount, totalImages: retained.length };
 }
@@ -392,7 +403,7 @@ function createOpenAiStreamTranslator() {
     return output;
   };
 
-  const reconcile = (response) => {
+  const reconcile = (response, resolvedModel) => {
     const canonical = chunksFromResponse(response);
     const finalBlocks = canonical.filter((chunk) => chunk.type === "block-end").map((chunk) => chunk.block);
     const canonicalUsage = canonical.find((chunk) => chunk.type === "usage");
@@ -437,7 +448,8 @@ function createOpenAiStreamTranslator() {
     }
     const usage = canonicalUsage ?? openAiUsage(streamedUsage);
     if (usage) output.push(usage);
-    output.push(canonicalFinish ?? { type: "finish", reason: { kind: "stop" } });
+    const finish = canonicalFinish ?? { type: "finish", reason: { kind: "stop" } };
+    output.push(resolvedModel === undefined ? finish : { ...finish, resolvedModel });
     return output;
   };
 
@@ -466,6 +478,39 @@ export function jobEnvelopeForModel(model) {
   if (normalized === "llm") return { runtimeName: "llm", jobKind: "llm-chat" };
   if (normalized === "glimmer") return { runtimeName: "glimmer", jobKind: "glimmer-chat" };
   return { runtimeName: "strata", jobKind: "strata-chat" };
+}
+
+function firstHousekeeperText(...values) {
+  for (const value of values) {
+    const text = String(value ?? "").trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+export function canonicalHousekeeperModel({
+  requestedModel,
+  runtimeName,
+  profileName,
+  routeModel,
+  resultModel
+}) {
+  const requested = firstHousekeeperText(requestedModel);
+  const runtime = firstHousekeeperText(runtimeName).toLowerCase();
+  const profile = firstHousekeeperText(profileName);
+  const route = firstHousekeeperText(routeModel);
+  const result = firstHousekeeperText(resultModel);
+  const resolved = route || profile || result;
+  const resolvedLower = resolved.toLowerCase();
+  const requestedLower = requested.toLowerCase();
+  const looksLikeGlimmer = requestedLower === "glimmer"
+    || runtime === "glimmer"
+    || resolvedLower === "glimmer"
+    || resolvedLower.includes("glimmer");
+
+  if (looksLikeGlimmer) return "glimmer";
+  if (resolved && resolvedLower !== requestedLower) return resolved;
+  return requested || resolved || "llm";
 }
 
 function llmPoolRequirements(payload, contextWindow) {
@@ -569,7 +614,26 @@ export async function* streamAndWait({
       const state = String(status.status ?? "").toLowerCase();
       if (state === "success") {
         terminal = true;
-        yield* translator.reconcile(status.result);
+        const requestedModel = String(model ?? "").trim();
+        const hasHousekeeperModel = [
+          status.route?.resolvedModel,
+          status.profileName,
+          status.result?.model
+        ].some((value) => typeof value === "string" && value.trim().length > 0);
+        const resolvedModel = hasHousekeeperModel
+          ? canonicalHousekeeperModel({
+            requestedModel,
+            runtimeName: status.runtimeName,
+            profileName: status.profileName,
+            routeModel: status.route?.resolvedModel,
+            resultModel: status.result?.model
+          })
+          : "";
+        const effectiveResolvedModel = resolvedModel
+          && resolvedModel.toLowerCase() !== requestedModel.toLowerCase()
+          ? resolvedModel
+          : undefined;
+        yield* translator.reconcile(status.result, effectiveResolvedModel);
         return;
       }
       if (TERMINAL_STATES.has(state)) {

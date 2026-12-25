@@ -315,6 +315,29 @@ test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded 
   ]);
 });
 
+test("rejects WebP request versions with an actionable error instead of a model-server 400", async () => {
+  const attachments = {
+    readImageRequest: async () => ({
+      data: Buffer.from("fake-bytes"), mediaType: "image/webp", bytes: 10, width: 100, height: 100
+    })
+  };
+  await assert.rejects(
+    () => buildOpenAiPayload({
+      model: "glimmer",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is in this picture?" },
+            { type: "image", attachment: { attachmentId: "sha256:webp", mediaType: "image/png", bytes: 10, width: 100, height: 100 }, offloaded: false }
+          ]
+        }
+      ]
+    }, { defaultMaxTokens: 4096, attachments }),
+    (error) => error.code === "UNSUPPORTED_CONTENT" && /WebP/.test(error.message) && /PNG or JPEG/.test(error.message)
+  );
+});
+
 test("scope image reads to this user turn or explicitly requested prior images", async () => {
   const reads = [];
   const attachments = { async readImageRequest({ attachmentId }) {
