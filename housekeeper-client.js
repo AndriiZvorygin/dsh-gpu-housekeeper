@@ -422,17 +422,20 @@ function createOpenAiStreamTranslator() {
 
       if (finalBlock.type === "text" || finalBlock.type === "reasoning") {
         const current = partial.value.text;
-        if (!finalBlock.text.startsWith(current)) {
-          throw new HousekeeperError("Strata stream text did not match the final response", { code: "INVALID_RESPONSE", body: response });
+        if (finalBlock.text.startsWith(current)) {
+          const suffix = finalBlock.text.slice(current.length);
+          if (suffix) {
+            output.push({
+              type: finalBlock.type === "text" ? "text-delta" : "reasoning-delta",
+              index: partial.index,
+              text: suffix
+            });
+          }
         }
-        const suffix = finalBlock.text.slice(current.length);
-        if (suffix) {
-          output.push({
-            type: finalBlock.type === "text" ? "text-delta" : "reasoning-delta",
-            index: partial.index,
-            text: suffix
-          });
-        }
+        // A Housekeeper reload re-executes the job from scratch, so the
+        // regenerated text need not extend the prefix streamed before the
+        // restart. The canonical final response wins; close the block with
+        // it instead of failing the turn over text already delivered.
         partial.value = finalBlock;
       } else {
         output.push({
@@ -443,8 +446,17 @@ function createOpenAiStreamTranslator() {
       output.push({ type: "block-end", index: partial.index, block: finalBlock });
     }
 
-    if ([...blocks.values()].some((block) => !matched.has(block.key))) {
-      throw new HousekeeperError("Strata returned streamed content missing from its final response", { code: "INVALID_RESPONSE", body: response });
+    // A regenerated answer after a Housekeeper reload may drop a block
+    // streamed before the restart (for example reasoning). Close such blocks
+    // with the partial value rather than failing the turn.
+    for (const block of blocks.values()) {
+      if (!matched.has(block.key)) {
+        output.push({
+          type: "block-end",
+          index: block.index,
+          block: { type: block.blockType, text: block.value.text }
+        });
+      }
     }
     const usage = canonicalUsage ?? openAiUsage(streamedUsage);
     if (usage) output.push(usage);
@@ -531,6 +543,62 @@ function llmPoolRequirements(payload, contextWindow) {
   };
 }
 
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new HousekeeperError("Model request was cancelled", { code: "ABORTED" }));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new HousekeeperError("Model request was cancelled", { code: "ABORTED" }));
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+// Poll the durable job, absorbing transient transport failures. The
+// Housekeeper container can be recreated (begin.sh) while a job runs; the
+// new instance restores the job from its durable record, so a failed poll
+// must never cancel it. Retry with backoff until the deadline; only abort
+// or the deadline ends the wait. Returns null when the deadline passes
+// while waiting. The chunk cursor is kept across retries: the wait endpoint
+// tolerates a stale cursor by waiting for the terminal result.
+async function waitForJobStatus({
+  base, remoteJobId, consumed, deadline, headers, signal, fetchImpl
+}) {
+  let backoffMs = 500;
+  for (;;) {
+    if (signal?.aborted) {
+      throw new HousekeeperError("Model request was cancelled", { code: "ABORTED" });
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return null;
+    const waitMs = Math.min(20000, Math.max(0, remainingMs - 1000));
+    try {
+      return await requestJson(
+        `${base}/job/${encodeURIComponent(remoteJobId)}/wait?timeoutMs=${waitMs}&after=${consumed}`,
+        { headers, signal, timeoutMs: waitMs + 5000, fetchImpl }
+      );
+    } catch (error) {
+      if (signal?.aborted) {
+        throw new HousekeeperError("Model request was cancelled", { code: "ABORTED", body: error });
+      }
+      const retryable = error instanceof HousekeeperError
+        && ["TRANSPORT", "TIMEOUT", "SERVER"].includes(error.code);
+      if (!retryable) throw error;
+      const sleepMs = Math.min(backoffMs, Math.max(0, deadline - Date.now()));
+      backoffMs = Math.min(backoffMs * 2, 10000);
+      if (sleepMs <= 0) return null;
+      await sleepAbortable(sleepMs, signal);
+    }
+  }
+}
+
 export async function* streamAndWait({
   baseUrl,
   model,
@@ -595,18 +663,10 @@ export async function* streamAndWait({
   let terminal = false;
   try {
     while (Date.now() < deadline) {
-      if (signal?.aborted) throw new HousekeeperError("Model request was cancelled", { code: "ABORTED" });
-      const remainingMs = deadline - Date.now();
-      const waitMs = Math.min(20000, Math.max(0, remainingMs - 1000));
-      const status = await requestJson(
-        `${base}/job/${encodeURIComponent(remoteJobId)}/wait?timeoutMs=${waitMs}&after=${consumed}`,
-        {
-          headers,
-          signal,
-          timeoutMs: waitMs + 5000,
-          fetchImpl
-        }
-      );
+      const status = await waitForJobStatus({
+        base, remoteJobId, consumed, deadline, headers, signal, fetchImpl
+      });
+      if (!status) break; // deadline passed while waiting
       const chunks = Array.isArray(status.chunks) ? status.chunks : [];
       for (const chunk of chunks) yield* translator.push(chunk);
       consumed += chunks.length;

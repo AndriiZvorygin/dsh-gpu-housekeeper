@@ -86,9 +86,13 @@ class GpuHousekeeperAdapter extends LlmAdapter {
   }
 
   providerRetryPolicy(provider) {
+    // Keep DSH's default of 5 retries for transport/server failures: the
+    // Housekeeper container is recreated by begin.sh, and a submit that
+    // lands during the restart must retry instead of failing the turn.
+    // The wait-poll loop absorbs mid-stream restarts itself, so the outer
+    // retry mainly covers failures before any output is produced.
     return resolveRetryPolicy({
       mode: "normal",
-      maxRetries: 0,
       retryableCodes: ["SERVER", "TIMEOUT", "TRANSPORT"]
     }, `llm: provider "${provider}" retryPolicy`);
   }

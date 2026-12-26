@@ -81,7 +81,9 @@ test("registers the qwen4 pool alias with a 12 GiB-host-compatible admission def
   assert.equal(pressureBudget, 131072);
   assert.deepEqual(model.inputModalities, ["text", "image"]);
   assert.equal(model.reasoning.defaultEffort, "xhigh");
-  assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 0);
+  // DSH's default of 5 retries applies so a submit during a Housekeeper
+  // restart retries instead of failing the turn.
+  assert.equal(registration.adapter.providerRetryPolicy("pyash-gpu-housekeeper").maxRetries, 5);
   cleanup();
 });
 

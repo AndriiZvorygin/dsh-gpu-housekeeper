@@ -278,6 +278,101 @@ test("uses terminal OpenAI chunks once before reconciling the assembled response
   assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
 });
 
+test("survives a Housekeeper reload during polling without cancelling the job", async () => {
+  const received = [];
+  let waitCalls = 0;
+  const fetchImpl = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      return Response.json({ accepted: true, remoteJobId: "job-reload" });
+    }
+    assert.equal(parsed.pathname, "/job/job-reload/wait");
+    waitCalls += 1;
+    if (waitCalls === 1) {
+      // First poll delivers a partial generation.
+      return Response.json({ status: "running", chunks: [
+        { choices: [{ index: 0, delta: { content: "hel" }, finish_reason: null }] }
+      ] });
+    }
+    if (waitCalls === 2) {
+      // Housekeeper container is being recreated: connection refused.
+      throw new TypeError("fetch failed: connect ECONNREFUSED 127.0.0.1:18886");
+    }
+    if (waitCalls === 3) {
+      // Still warming up: the poll times out.
+      const error = new Error("The operation timed out");
+      error.name = "TimeoutError";
+      throw error;
+    }
+    // Restored instance: the job was re-executed from scratch and the
+    // chunk window was reset, so only the terminal result is returned.
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: { choices: [{ finish_reason: "stop", message: { content: "hello" } }] }
+    });
+  };
+
+  for await (const chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model: "qwen4",
+    payload: { model: "qwen4", messages: [] },
+    vramRequiredMb: 10000,
+    timeoutMs: 60000,
+    fetchImpl
+  })) received.push(chunk);
+
+  assert.equal(waitCalls, 4);
+  // The job was never cancelled: the durable record survives the reload.
+  assert.ok(!received.some((chunk) => chunk.type === "error"));
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
+  // The block-end carries the authoritative final text, not the partial.
+  const textEnd = received.filter((chunk) => chunk.type === "block-end" && chunk.block.type === "text");
+  assert.equal(textEnd.length, 1);
+  assert.equal(textEnd[0].block.text, "hello");
+});
+
+test("reconciles a regenerated answer whose text does not extend the streamed prefix", async () => {
+  const received = [];
+  let waitCalls = 0;
+  const fetchImpl = async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/submit") {
+      return Response.json({ accepted: true, remoteJobId: "job-regenerated" });
+    }
+    assert.equal(parsed.pathname, "/job/job-regenerated/wait");
+    waitCalls += 1;
+    if (waitCalls === 1) {
+      return Response.json({ status: "running", chunks: [
+        { choices: [{ index: 0, delta: { content: "partial" }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: { reasoning_content: "thinking" }, finish_reason: null }] }
+      ] });
+    }
+    // Regeneration after a reload produced different text and no reasoning.
+    return Response.json({
+      status: "success",
+      chunks: [],
+      result: { choices: [{ finish_reason: "stop", message: { content: "regenerated answer" } }] }
+    });
+  };
+
+  for await (const chunk of streamAndWait({
+    baseUrl: "http://housekeeper.test",
+    model: "qwen4",
+    payload: { model: "qwen4", messages: [] },
+    vramRequiredMb: 10000,
+    timeoutMs: 60000,
+    fetchImpl
+  })) received.push(chunk);
+
+  assert.deepEqual(received.at(-1), { type: "finish", reason: { kind: "stop" } });
+  const textEnd = received.filter((chunk) => chunk.type === "block-end" && chunk.block.type === "text");
+  assert.equal(textEnd.length, 1);
+  assert.equal(textEnd[0].block.text, "regenerated answer");
+  // The streamed reasoning block is closed out instead of failing the turn.
+  assert.ok(received.some((chunk) => chunk.type === "block-end" && chunk.block.type === "reasoning"));
+});
+
 test("projects DSH image blocks to OpenAI image_url data URLs with an offloaded placeholder", async () => {
   const attachments = {
     readImageRequest: async (ref, target, signal) => {
