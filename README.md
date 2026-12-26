@@ -1,3 +1,5 @@
+![dsh-gpu-housekeeper](icon.png)
+
 # Pyash GPU Housekeeper for DSH
 
 ## What this plugin does
