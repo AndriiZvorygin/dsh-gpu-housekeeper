@@ -77,16 +77,10 @@ async function prepareRequestImages(messages, attachments, signal) {
       throw new HousekeeperError("Image attachment metadata is missing from the DSH request", { code: "INVALID_REQUEST" });
     }
     const version = await attachments.readImageRequest(attachment, imageTarget(attachment), signal);
-    if (version?.mediaType === "image/webp") {
-      // The attachment service re-encodes alpha images to WebP, but
-      // llama.cpp's vision loader (stb_image) cannot decode it and answers
-      // with a cryptic "Failed to load image or audio file" 400. Fail fast
-      // with an actionable message instead of dispatching a doomed request.
-      throw new HousekeeperError(
-        "This image was encoded as WebP, which local vision models cannot decode. Reattach it as PNG or JPEG.",
-        { code: "UNSUPPORTED_CONTENT" }
-      );
-    }
+    // The attachment service re-encodes alpha images as WebP. Pass it
+    // through: the Housekeeper transcodes WebP data URLs to PNG before
+    // dispatching to llama.cpp runtimes whose vision loader cannot decode
+    // WebP, so vision works regardless of the selected runtime.
     versions.set(attachment.attachmentId, version);
   }));
   return { versions, omittedBlocks, omittedCount, totalImages: retained.length };
